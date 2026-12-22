@@ -4,30 +4,33 @@ A tiny model that learns to see. 47M parameters, no pretrained image encoder, tr
 
 Give it a photo, it describes it, lists the objects, says where they are, and answers yes/no questions about them.
 
-## Results (Iridel 2)
+## Results
 
-Test: 1,000 COCO 2017 validation images it never saw. For each one, does the description name the main object (the largest annotated one)?
+Test: 1,000 COCO 2017 validation images it never saw.
 
-| | main object named |
+| | Iridel 2 | Iridel 3 | human |
+|---|---|---|---|
+| main object named in the description | **56.7%** | 53.4% | 78.8% |
+| main object in the object list | 58.9% | 56.9% | |
+| yes/no questions right (half about an absent object) | | **79.4%** | |
+| described objects that are not in the image | | 43.4% | 13.0% |
+| main object placed right, within one cell of a 10×10 grid | | 67.7% | |
+
+Always answering "person" gets 32.9% on the first line.
+
+Iridel 3 learns two more tasks (yes/no and positions) with the same compute, so it names the main object a bit less often. It also still describes objects that are not there: it learned its training captions too well. Iridel 4 is bigger and trained against that.
+
+Some answers of Iridel 3 on unseen images:
+
+| main object | Iridel 3 |
 |---|---|
-| Iridel 2 | **56.7%** |
-| Iridel 2, object list | 58.9% |
-| always answering "person" | 32.9% |
-| human caption | 78.8% |
+| bus | a red double decker bus driving down a street |
+| bear | a brown bear is laying down in the grass |
+| refrigerator | a kitchen with a stove and a refrigerator |
+| train | a cat is sitting on a table next to a laptop (wrong) |
+| zebra | a street sign with a building in the background (wrong) |
 
-Without the images where the main object is a person: 38.3% (list: 43.1%), human 72.0%.
-
-Some answers on unseen images:
-
-| main object | Iridel |
-|---|---|
-| refrigerator | a kitchen with a refrigerator and a microwave |
-| bear | a bear that is laying down on some grass |
-| stop sign | a stop sign with a sticker on it |
-| bed | a living room with a couch and a tv (wrong) |
-| teddy bear | a dog is sleeping on a couch with a remote (wrong) |
-
-Iridel 1 (COCO only, one GPU) reached 48.4%. Iridel 3 adds positions and yes/no questions, results soon.
+Iridel 1 (COCO only, one GPU) reached 48.4% on the first line.
 
 ## How it works
 
@@ -40,12 +43,12 @@ Iridel 1 (COCO only, one GPU) reached 48.4%. Iridel 3 adds positions and yes/no 
 
 ```bash
 pip install torch numpy pillow
-python iridel/telephone.py iridel-2.pt
+python iridel/telephone.py iridel-3.pt
 ```
 
 Then open the address it prints, on your phone or computer (same wifi), and take or upload a photo.
 
-The weights (`iridel-2.pt`, fp16, 95 MB) are in the [releases](https://github.com/nohamouazine/iridel/releases).
+The weights (`iridel-2.pt`, `iridel-3.pt`, fp16, 95 MB each) are in the [releases](https://github.com/nohamouazine/iridel/releases).
 
 ## Train it
 
