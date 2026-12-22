@@ -12,6 +12,7 @@ from paradoxal.bpe import BPE
 from paradoxal.vertigo2 import RMSNorm, rope_tables, rotate
 
 TAILLES = {"micro": dict(d=512, heads=8, vision=4, fusion=8),
+           "base": dict(d=640, heads=10, vision=8, fusion=8),
            "test": dict(d=64, heads=4, vision=1, fusion=1)}
 IMG, PATCH, TXT = 160, 16, 40
 
@@ -27,6 +28,13 @@ class Bloc(nn.Module):
         hid = 64 * math.ceil(8 * d / 3 / 64)
         self.gu = nn.Linear(d, 2 * hid, bias=False)
         self.down = nn.Linear(hid, d, bias=False)
+        self.dp = 0.0
+
+    def chemin(self, y):
+        if self.training and self.dp > 0:
+            garde = (torch.rand(y.shape[0], 1, 1, device=y.device) >= self.dp).to(y.dtype)
+            return y * garde / (1 - self.dp)
+        return y
 
     def forward(self, x, masque=None, cos=None, sin=None):
         b, t, d = x.shape
@@ -35,9 +43,9 @@ class Bloc(nn.Module):
         if cos is not None:
             q, k = rotate(q, cos, sin), rotate(k, cos, sin)
         a = F.scaled_dot_product_attention(q.to(v.dtype), k.to(v.dtype), v, attn_mask=masque)
-        x = x + self.out(a.transpose(1, 2).reshape(b, t, d))
+        x = x + self.chemin(self.out(a.transpose(1, 2).reshape(b, t, d)))
         g, u = self.gu(self.n2(x)).chunk(2, -1)
-        return x + self.down(F.silu(g) * u)
+        return x + self.chemin(self.down(F.silu(g) * u))
 
 
 class Iridel(nn.Module):
@@ -238,9 +246,9 @@ def vers_tenseur(arr, idx, dev):
     return x / 127.5 - 1
 
 
-def augmenter(x, miroir, geometrie):
+def augmenter(x, miroir, geometrie, rmin=0.8):
     b, dev = x.shape[0], x.device
-    s = torch.where(geometrie, torch.empty(b, device=dev).uniform_(0.8, 1.0), torch.ones(b, device=dev))
+    s = torch.where(geometrie, torch.empty(b, device=dev).uniform_(rmin, 1.0), torch.ones(b, device=dev))
     tx = (torch.rand(b, device=dev) * 2 - 1) * (1 - s)
     ty = (torch.rand(b, device=dev) * 2 - 1) * (1 - s)
     sx = s * torch.where(miroir & geometrie & (torch.rand(b, device=dev) < 0.5), -1.0, 1.0)
@@ -299,6 +307,10 @@ def main():
     ap.add_argument("--n-test", type=int, default=1000)
     ap.add_argument("--sans-augmentation", action="store_true")
     ap.add_argument("--cpu", action="store_true")
+    ap.add_argument("--drop-chemin", type=float, default=0.0, help="saute parfois un bloc entier pendant l'entraînement")
+    ap.add_argument("--masque-mots", type=float, default=0.0, help="cache une part des mots d'entrée : il doit regarder l'image")
+    ap.add_argument("--deja-minutes", type=float, default=0, help="temps déjà passé si la sauvegarde ne le dit pas")
+    ap.add_argument("--recadrage", type=float, default=0.8, help="taille minimale du recadrage")
     ap.add_argument("--cache-seulement", action="store_true", help="prépare les images réduites puis s'arrête")
     a = ap.parse_args()
     out = pathlib.Path(a.sortie); out.mkdir(parents=True, exist_ok=True)
@@ -355,6 +367,9 @@ def main():
     fixe_txt = torch.tensor([encoder(bpe, va_leg[va_ids[k]][0]) for k in fixe], device=dev)
 
     model = Iridel(bpe.size, **TAILLES[a.taille]).to(dev)
+    blocs = list(model.vision) + list(model.fusion)
+    for i, b in enumerate(blocs):
+        b.dp = a.drop_chemin * (i + 1) / len(blocs)
     cartes = torch.cuda.device_count() if dev == "cuda" else 1
     net = nn.DataParallel(model) if cartes > 1 else model
     a.batch = a.batch or 128 * cartes
@@ -371,20 +386,29 @@ def main():
     pad = bpe["<|pad|>"]
     ckpt = out / "ckpt.pt"
     pas, vus, meilleure, meilleur = 0, 0, float("inf"), None
+    ecoule, journal = 0.0, []
     if ckpt.exists():
         s = torch.load(ckpt, map_location=dev)
         model.load_state_dict(s["model"]); opt.load_state_dict(s["opt"]); pas, vus = s["pas"], s["vus"]
         meilleure, meilleur = s.get("meilleure", meilleure), s.get("meilleur")
+        ecoule, journal = s.get("ecoule", a.deja_minutes * 60), s.get("journal", [])
         print(f"reprise au pas {pas}", flush=True)
 
-    def perte(img, ids):
+    def perte(img, ids, masquer=False):
+        entree = ids[:, :-1]
+        if masquer and a.masque_mots > 0:
+            m = (torch.rand(entree.shape, device=entree.device) < a.masque_mots) & (entree != pad)
+            m[:, 0] = False
+            entree = entree.masked_fill(m, pad)
         with torch.autocast(dev, torch.float16, enabled=amp):
-            lg = net(img, ids[:, :-1])
+            lg = net(img, entree)
         return F.cross_entropy(lg.float().reshape(-1, lg.shape[-1]), ids[:, 1:].reshape(-1), ignore_index=pad)
 
     def sauver():
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "pas": pas, "vus": vus,
-                    "meilleure": meilleure, "meilleur": meilleur}, ckpt)
+                    "meilleure": meilleure, "meilleur": meilleur,
+                    "ecoule": time.time() - debut, "journal": journal}, ckpt.with_suffix(".tmp"))
+        ckpt.with_suffix(".tmp").replace(ckpt)
 
     PARTS = {"decrire": 0.35, "lister": 0.2, "placer": 0.25, "oui_non": 0.2}
 
@@ -405,7 +429,7 @@ def main():
         return np.array(encoder(bpe, f"{q} {'yes' if oui else 'no'}", "<|bot|>"), np.int16), True, True
 
     budget = a.minutes * 60
-    debut, dernier_log, derniere_save, journal = time.time(), time.time(), time.time(), []
+    debut, dernier_log, derniere_save = time.time() - ecoule, time.time(), time.time()
     model.train()
     while True:
         frac = (time.time() - debut) / budget
@@ -418,9 +442,9 @@ def main():
         ids, mir, geo = zip(*(exemple(k) for k in idx))
         img = vers_tenseur(tr, idx, dev)
         if not a.sans_augmentation:
-            img = augmenter(img, torch.tensor(mir, device=dev), torch.tensor(geo, device=dev))
+            img = augmenter(img, torch.tensor(mir, device=dev), torch.tensor(geo, device=dev), a.recadrage)
         ids = torch.from_numpy(np.stack(ids).astype(np.int64)).to(dev)
-        l = perte(img, ids)
+        l = perte(img, ids, True)
         opt.zero_grad(set_to_none=True)
         scaler.scale(l).backward()
         scaler.unscale_(opt)
@@ -441,7 +465,7 @@ def main():
                   f"lr {lr:.1e}  {vus/(time.time()-debut):.0f} images/s  ({vus/len(garde):.1f} passages)", flush=True)
             journal.append({"pas": pas, "minutes": round(m, 1), "perte": round(l.item(), 4), "val": round(lv, 4)})
             dernier_log = time.time()
-        if time.time() - derniere_save > 1800:
+        if time.time() - derniere_save > 600:
             sauver(); derniere_save = time.time()
     sauver()
     if meilleur is not None:
