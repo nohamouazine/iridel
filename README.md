@@ -55,6 +55,10 @@ Iridel 4 has a twice bigger image part than Iridel 3, drops whole blocks at rand
 
 ## Try it
 
+In your browser: [noham.is-a.dev/iridel](https://noham.is-a.dev/iridel/). It runs on your device, the photo is not sent anywhere. The code is in `web/`: weights in int8 (`web/exporter.py`, 91 MB) and a small JavaScript engine that gives the same answers as PyTorch.
+
+On your own machine:
+
 ```bash
 pip install torch numpy pillow
 python iridel/telephone.py iridel-5.pt
