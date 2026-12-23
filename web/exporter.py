@@ -1,4 +1,3 @@
-"""Iridel pour le navigateur : poids en int8 (une échelle par ligne) + un petit en-tête JSON."""
 import json, struct, sys
 import numpy as np
 import torch

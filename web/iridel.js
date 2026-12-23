@@ -1,5 +1,3 @@
-// Iridel dans le navigateur : lecture des poids int8 et passage avant, sans librairie.
-
 export const IMG = 160, PATCH = 16, NP = (IMG / PATCH) ** 2, TXT = 40;
 
 export class Iridel {
@@ -34,7 +32,6 @@ export class Iridel {
     this.ligne = new Float32Array(Math.max(this.hid, d * 3, 768));
   }
 
-  // y[t][o] = sum_i x[t][i] * W[o][i] (W en int8, une échelle par ligne)
   lineaire(x, T, nom, biais) {
     const W = this.t[nom], { r, c, q, ech } = W, y = new Float32Array(T * r), w = this.ligne;
     const b = biais ? this.t[biais].f : null;
@@ -67,7 +64,6 @@ export class Iridel {
     return out;
   }
 
-  // un bloc ; cache = {k, v, n} pour la fusion (positions déjà vues), null pour la vision
   bloc(x, T, nom, cache, pos0) {
     const { d, h, hd } = this, half = hd / 2;
     const n1 = this.norme(x, T, d, this.t[nom + ".n1.weight"].f);
@@ -100,7 +96,6 @@ export class Iridel {
     }
     const a = new Float32Array(T * d), sc = new Float32Array(S), echelle = 1 / Math.sqrt(hd);
     for (let t = 0; t < T; t++) {
-      // vision et image : tout voir ; texte : l'image et les mots d'avant
       const lim = cache ? (pos0 + t < NP ? Math.min(NP, S) : avant + t + 1) : S;
       for (let j = 0; j < h; j++) {
         const qo = t * d + j * hd;
@@ -135,7 +130,6 @@ export class Iridel {
     return x;
   }
 
-  // pixels : Uint8Array 160*160*3 (RGB) -> caches de la fusion, prêts pour le texte
   voir(pixels) {
     const { d } = this, p = new Float32Array(NP * 768);
     for (let py = 0; py < 10; py++)
@@ -163,7 +157,6 @@ export class Iridel {
     return caches.map((c) => ({ k: c.k.slice(), v: c.v.slice(), n: c.n }));
   }
 
-  // les mots ids (après l'image) ; renvoie les log-probas du dernier, ou de tous si tous=true
   mots(caches, ids, tous = false) {
     const { d } = this, T = ids.length, E = this.t["tok.weight"];
     let x = new Float32Array(T * d);
@@ -191,7 +184,6 @@ export class Iridel {
     return sortie;
   }
 
-  // somme des log-probas des mots ids[1:] sachant ids[:-1]
   score(caches, ids) {
     const c = this.copie(caches), z = this.mots(c, ids.slice(0, -1), true), V = this.vocab;
     let tot = 0;

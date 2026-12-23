@@ -1,5 +1,3 @@
-// Le tokenizer d'Iridel (BPE sur les octets), même règles que paradoxal/bpe.py.
-
 const MOTIF = / ?[^\P{L}]+| ?\p{Nd}{1,3}| ?_+| ?[^\s\p{L}\p{Nd}_]+|\s+(?!\S)|\s+/gu;
 
 export class BPE {
