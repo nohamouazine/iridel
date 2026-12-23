@@ -9,7 +9,7 @@ from iridel import IMG, TAILLES, RACINE, Iridel, encoder
 from paradoxal.bpe import BPE
 
 bpe = BPE.load(RACINE / "modeles/tokenizer-16k.json")
-s = torch.load(sys.argv[1] if len(sys.argv) > 1 else RACINE / "iridel-4.pt", map_location="cpu")
+s = torch.load(sys.argv[1] if len(sys.argv) > 1 else RACINE / "iridel-5.pt", map_location="cpu")
 model = Iridel(bpe.size, **TAILLES[s["taille"]])
 model.load_state_dict(s["model"])
 model.eval()

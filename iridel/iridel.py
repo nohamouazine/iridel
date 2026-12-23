@@ -1,4 +1,5 @@
 import argparse, csv, json, math, os, pathlib, random, re, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import Pool
 
 import numpy as np
@@ -241,8 +242,68 @@ def question(presents, co, categories, oui):
     return f"is there a {categories[c]}?"
 
 
+LECTEURS = ThreadPoolExecutor(8)
+
+
+class Jpegs:
+
+    def __init__(self, noms):
+        self.bin = [np.memmap(n + ".bin", np.uint8, "r") if os.path.getsize(n + ".bin") else np.zeros(0, np.uint8)
+                    for n in noms]
+        self.bornes = [np.load(n + ".idx.npy") for n in noms]
+        self.debut = np.cumsum([0] + [len(b) - 1 for b in self.bornes])
+
+    def __len__(self):
+        return int(self.debut[-1])
+
+    def ou(self, k):
+        m = int(np.searchsorted(self.debut, k, "right")) - 1
+        return m, k - self.debut[m]
+
+    def vide(self, k):
+        m, j = self.ou(k)
+        return self.bornes[m][j + 1] == self.bornes[m][j]
+
+    def __getitem__(self, k):
+        import io
+        from PIL import Image
+        m, j = self.ou(k)
+        a, b = self.bornes[m][j], self.bornes[m][j + 1]
+        if a == b:
+            return np.zeros((IMG, IMG, 3), np.uint8)
+        return np.asarray(Image.open(io.BytesIO(self.bin[m][a:b].tobytes())).convert("RGB"))
+
+
+class Ensemble:
+
+    def __init__(self, *parts):
+        self.parts = parts
+        self.debut = np.cumsum([0] + [len(p) for p in parts])
+
+    def __len__(self):
+        return int(self.debut[-1])
+
+    def __getitem__(self, k):
+        m = int(np.searchsorted(self.debut, k, "right")) - 1
+        return self.parts[m][k - self.debut[m]]
+
+
+DEBUT_RECIT = re.compile(
+    r"^(?:(?:in|at|on) the (?:center|centre|middle|front|foreground|background|bottom|top|left|right)(?: side)? of the (?:image|picture)[, ]*"
+    r"(?:(?:we|i) can see|there (?:is|are))?|(?:in|on) (?:this|the|given) (?:image|picture|photo|photograph|pic|frame|poster)[, ]*"
+    r"(?:(?:we|i) (?:can )?(?:see|observe|find|notice)|there (?:is|are)|it is|is|are|i see)?"
+    r"|(?:here )?(?:we|i) can (?:see|observe)|this (?:image|picture|photo|is a picture) (?:is|shows|contains|consists of|of)"
+    r"|there (?:is|are)|this is|it is|these are)\s+(?:(?:that|an image of|a picture of|the picture of)\s+)?(?:there (?:is|are)\s+)?", re.I)
+
+
+def nettoyer_recit(t):
+    t = re.split(r"\.\s", t.strip())[0].strip().rstrip(".")
+    t = DEBUT_RECIT.sub("", t).strip(" ,")
+    return t if len(t.split()) >= 2 else None
+
+
 def vers_tenseur(arr, idx, dev):
-    x = torch.from_numpy(np.stack([arr[i] for i in idx])).to(dev).permute(0, 3, 1, 2).float()
+    x = torch.from_numpy(np.stack(list(LECTEURS.map(arr.__getitem__, idx)))).to(dev).permute(0, 3, 1, 2).float()
     return x / 127.5 - 1
 
 
@@ -343,17 +404,34 @@ def main():
     chemins += f_ch; caps += f_leg; objs += [[] for _ in f_ch]; pres += [None] * len(f_ch)
     g_ch, g_obj = genome(F_, D_)
     chemins += g_ch; caps += [[] for _ in g_ch]; objs += g_obj; pres += [None] * len(g_ch)
-    print(f"images : {n_coco} COCO, {len(f_ch)} Flickr30k, {len(g_ch)} Visual Genome", flush=True)
+    posobjs, oiq = list(objs), [None] * len(chemins)
+    n_base = len(chemins)
+    jp, morceaux = None, sorted(str(p)[:-8] for p in (pathlib.Path(a.cache) / "oi").glob("train-*.idx.npy"))
+    oi_json = pathlib.Path(a.coco) / "openimages" / "train.json"
+    if morceaux and oi_json.exists():
+        jp = Jpegs(morceaux)
+        O = json.load(open(oi_json))
+        for k in range(min(len(jp), len(O["ids"]))):
+            bo = [tuple(b) for b in O["boites"][k]]
+            cs = [c for c in (nettoyer_recit(r) for r in O["recits"][k]) if c]
+            caps.append(cs); objs.append(bo + [(0, n, 0.5, 0.5) for n in O["oui"][k]]); posobjs.append(bo)
+            pres.append(None); oiq.append((O["oui"][k], O["non"][k]) if O["oui"][k] or O["non"][k] else None)
+        del O
+    n_oi = len(caps) - n_base
+    print(f"images : {n_coco} COCO, {len(f_ch)} Flickr30k, {len(g_ch)} Visual Genome, {n_oi} Open Images", flush=True)
 
     t0 = time.time()
     cap_t = [np.array([encoder(bpe, c) for c in cs], np.int16) if cs else None for cs in caps]
     cap_m = [np.array([not LR.search(c.lower()) for c in cs]) if cs else None for cs in caps]
     obj_t = [np.array(encoder(bpe, liste(o), "<|user|>"), np.int16) if o else None for o in objs]
-    pos_t = [np.array(encoder(bpe, places(o), "<|tool|>"), np.int16) if o else None for o in objs]
-    garde = [k for k in range(len(chemins)) if cap_t[k] is not None or obj_t[k] is not None]
-    del caps, objs
+    pos_t = [np.array(encoder(bpe, places(o), "<|tool|>"), np.int16) if o else None for o in posobjs]
+    garde = [k for k in range(len(caps)) if (cap_t[k] is not None or obj_t[k] is not None)
+             and not (k >= n_base and jp.vide(k - n_base))]
+    del caps, objs, posobjs
     print(f"textes encodés en {time.time()-t0:.0f} s, {len(garde)} images gardées", flush=True)
     tr = cache_images(chemins, f"train-{len(chemins)}", a.cache)
+    if jp is not None:
+        tr = Ensemble(tr, jp)
 
     va_ids, va_ch, va_leg, va_obj, _ = coco(F_, D_, "val")
     va = cache_images(va_ch, "val", a.cache)
@@ -414,7 +492,7 @@ def main():
 
     def exemple(k):
         dispo = {"decrire": cap_t[k] is not None, "lister": obj_t[k] is not None,
-                 "placer": pos_t[k] is not None, "oui_non": pres[k] is not None}
+                 "placer": pos_t[k] is not None, "oui_non": pres[k] is not None or oiq[k] is not None}
         noms = [t for t in PARTS if dispo[t]]
         t = random.choices(noms, [PARTS[n] for n in noms])[0]
         if t == "decrire":
@@ -424,8 +502,13 @@ def main():
             return obj_t[k], True, True
         if t == "placer":
             return pos_t[k], False, False
-        oui = random.random() < 0.5
-        q = question(pres[k], co, cats, oui)
+        if oiq[k] is not None:
+            o, n_ = oiq[k]
+            oui = bool(o) and (not n_ or random.random() < 0.5)
+            q = f"is there a {random.choice(o if oui else n_)}?"
+        else:
+            oui = random.random() < 0.5
+            q = question(pres[k], co, cats, oui)
         return np.array(encoder(bpe, f"{q} {'yes' if oui else 'no'}", "<|bot|>"), np.int16), True, True
 
     budget = a.minutes * 60
@@ -476,10 +559,10 @@ def main():
     model.eval()
     fin = bpe["<|end|>"]
 
-    def generer(debut):
+    def generer(debut, arr=va, idxs=test_idx):
         r_ = []
-        for i in range(0, len(test_idx), 100):
-            img = vers_tenseur(va, test_idx[i:i+100], dev)
+        for i in range(0, len(idxs), 100):
+            img = vers_tenseur(arr, idxs[i:i+100], dev)
             with torch.autocast(dev, torch.float16, enabled=amp):
                 sortie = model.decrire(img, bpe[debut], fin)
             for r in sortie.tolist():
@@ -487,10 +570,10 @@ def main():
         return r_
 
     @torch.no_grad()
-    def vraisemblance(idx, seqs):
+    def vraisemblance(idx, seqs, arr=va):
         r_ = []
         for i in range(0, len(idx), 100):
-            img = vers_tenseur(va, idx[i:i+100], dev)
+            img = vers_tenseur(arr, idx[i:i+100], dev)
             ids = torch.tensor(seqs[i:i+100], device=dev)
             with torch.autocast(dev, torch.float16, enabled=amp):
                 lg = model(img, ids[:, :-1]).float()
@@ -542,7 +625,46 @@ def main():
                 justes += abs(int(m.group(2)) - int(gt[2] * 10)) <= 1 and abs(int(m.group(3)) - int(gt[3] * 10)) <= 1
                 break
 
+    res_oi, lignes_oi = {}, []
+    vm = sorted(str(p)[:-8] for p in (pathlib.Path(a.cache) / "oi").glob("val-*.idx.npy"))
+    vo = pathlib.Path(a.coco) / "openimages" / "val.json"
+    if vm and vo.exists():
+        V, vj = json.load(open(vo)), Jpegs(vm)
+        ok = [k for k in range(min(len(vj), len(V["ids"]))) if not vj.vide(k) and V["oui"][k] and V["non"][k]][:a.n_test]
+        l_oi, d_oi = generer("<|user|>", vj, ok), generer("<|doc|>", vj, ok)
+        juste = faux = cites = 0
+        sortes = set()
+        for t, k in zip(l_oi, ok):
+            o, n_ = set(V["oui"][k]), set(V["non"][k])
+            for x in {x.strip() for x in t.split(",") if x.strip()}:
+                cites += 1
+                if x in o:
+                    juste += 1; sortes.add(x)
+                elif x in n_:
+                    faux += 1
+        random.seed(2)
+        idx_q, oui_q, non_q, attendu = [], [], [], []
+        for k in ok:
+            for rep_, src in ((True, V["oui"][k]), (False, V["non"][k])):
+                base = f"is there a {random.choice(src)}?"
+                idx_q.append(k); attendu.append(rep_)
+                oui_q.append(encoder(bpe, base + " yes", "<|bot|>")); non_q.append(encoder(bpe, base + " no", "<|bot|>"))
+        dit = [o > n for o, n in zip(vraisemblance(idx_q, oui_q, vj), vraisemblance(idx_q, non_q, vj))]
+        res_oi = {"oi_images_test": len(ok),
+                  "oi_oui_non_justes": round(sum(d == e for d, e in zip(dit, attendu)) / len(attendu), 3),
+                  "oi_oui_non_part_de_oui": round(sum(dit) / len(dit), 3),
+                  "oi_liste_justes_parmi_verifies": round(juste / max(1, juste + faux), 3),
+                  "oi_liste_verifies_presents_parmi_cites": round(juste / max(1, cites), 3),
+                  "oi_sortes_de_choses_reconnues": len(sortes)}
+        from PIL import Image
+        (out / "exemples").mkdir(exist_ok=True)
+        for n, k in enumerate(ok[:30]):
+            Image.fromarray(vj[k]).save(out / "exemples" / f"oi-{n:02d}.jpg", quality=90)
+            lignes_oi.append(f"| oi-{n:02d}.jpg | {d_oi[n]} | {l_oi[n]} | {V['recits'][k][0][:160]} |")
+        (out / "exemples-oi.md").write_text("| image | Iridel | objets vus | humain |\n|---|---|---|---|\n" + "\n".join(lignes_oi) + "\n")
+
     res = {
+        **res_oi,
         "images_test": len(cats_t),
         "iridel": round(sum(ok_m) / len(cats_t), 3),
         "iridel_liste": round(sum(ok_l) / len(cats_t), 3),
