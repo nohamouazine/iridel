@@ -4,8 +4,6 @@ A small model that learns to see. 90M parameters, no pretrained image encoder.
 
 Give it a photo, it describes it, lists the objects, says where they are, and answers yes/no questions about them.
 
-**Try it online:** [huggingface.co/spaces/nohamouazine/iridel-demo](https://huggingface.co/spaces/nohamouazine/iridel-demo)
-
 ## Iridel 5: it knows twice as many things
 
 Iridel 4 learned from COCO, Flickr30k and Visual Genome, where photos are mostly about 80 kinds of objects. Iridel 5 also learned from 504,000 Open Images photos, described by people and labelled with thousands of kinds of things.
@@ -44,7 +42,7 @@ Always answering "person" gets 32.9% on the first line.
 
 With the same compute (about 3 hours on one H100), Iridel 5 spreads its learning over many more kinds of things, so it is a bit weaker than Iridel 4 on COCO's 80 objects. It still describes objects that are not there.
 
-A mistake I found after training: the Open Images photos were stored as JPEG and the others were not, so Iridel 5 partly learned to tell the two sources apart. On a JPEG copy of a photo it lists more kinds of things. The demo uses that for the object list. Iridel 6 will store every photo the same way.
+A mistake I found after training: the Open Images photos were stored as JPEG and the others were not, so Iridel 5 partly learned to tell the two sources apart. On a JPEG copy of a photo it lists more kinds of things. Using a JPEG copy for the object list helps. Iridel 6 will store every photo the same way.
 
 Iridel 4 has a twice bigger image part than Iridel 3, drops whole blocks at random during training, hides 15% of the input words so it has to look at the photo, and crops harder. Iridel 1 (COCO only, one GPU) reached 48.4% on the first COCO line.
 
