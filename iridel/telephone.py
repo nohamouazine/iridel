@@ -34,7 +34,7 @@ let photo=null;
 f.onchange=g.onchange=async e=>{photo=e.target.files[0];if(!photo)return;i.src=URL.createObjectURL(photo);
 document.querySelectorAll('.p').forEach(x=>x.remove());r.textContent='...';rq.textContent='';
 const d=await (await fetch('/',{method:'POST',body:photo})).json();
-r.textContent=d.texte+(d.objets?'\n\nObjets : '+d.objets:'');
+r.textContent=d.texte+(d.objets?'\\n\\nObjets : '+d.objets:'');
 for(const [n,x,y] of d.places){const s=document.createElement('span');s.className='p';s.textContent=n;
 s.style.left=(x*10+5)+'%';s.style.top=(y*10+5)+'%';c.appendChild(s)}
 q.hidden=!d.questions}
